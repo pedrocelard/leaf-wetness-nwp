@@ -1,0 +1,24 @@
+# Files copied from the development project (paths relative to its root)
+app/__init__.py
+app/modules/__init__.py
+app/modules/data_import/__init__.py
+app/modules/data_import/excel_parser.py
+app/wetness/__init__.py
+app/wetness/quality.py
+humedad_foliar/dl/comun_dl.py
+humedad_foliar/dl/datos_dl.py
+humedad_foliar/dl/meteogalicia.py
+humedad_foliar/dl/nwp.py
+humedad_foliar/dl/terreno.py
+humedad_foliar/dl/clima_arome.py
+humedad_foliar/dl/parche.py
+humedad_foliar/dl/contexto.py
+humedad_foliar/dl/balance.py
+humedad_foliar/dl/era5.py
+humedad_foliar/dl/fallos.py
+humedad_foliar/dl/techo.py
+humedad_foliar/dl/secuencia.py
+humedad_foliar/dl/sin_estacion.py
+humedad_foliar/dl/mapa.py
+humedad_foliar/dl/incertidumbre.py
+humedad_foliar/dl/figuras_ems.py

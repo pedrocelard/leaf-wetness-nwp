@@ -1,0 +1,11 @@
+numpy==2.5.1
+scipy==1.18.0
+torch==2.13.0
+lightgbm==4.7.0
+matplotlib==3.11.0
+rasterio==1.5.2
+omfiles==1.2.0
+openpyxl==3.1.5
+xlrd==2.0.2
+# only for era5.py, which the article does not need
+# cdsapi==0.7.7

@@ -26,8 +26,8 @@
       <label><input type="radio" name="capa" value="p" checked> Probabilidad de hoja mojada</label>
       <label><input type="radio" name="capa" value="lwd"> Horas mojadas del día</label>
       <label><input type="radio" name="capa" value="dis"> Incertidumbre (horas del día)</label>
-      <label><input type="radio" name="capa" value="hr"> Humedad relativa (AROME)</label>
-      <label><input type="radio" name="capa" value="t"> Temperatura (AROME)</label>
+      <label><input type="radio" name="capa" value="hr"> Humedad relativa</label>
+      <label><input type="radio" name="capa" value="t"> Temperatura</label>
     </fieldset>
     <div id="leyenda"></div>
     <fieldset>
@@ -69,6 +69,10 @@
     7 días. No usa sensores: la estimación sale de las predicciones horarias de ECMWF IFS (9 km) y Météo-France
     AROME (1,5 km), corregidas a la altitud del píxel, y de una descripción del terreno de su entorno
     (Copernicus GLO-90 y ESA WorldCover).</p>
+  <p>AROME no cubre el extremo occidental de Galicia (Costa da Morte). Allí, y en cualquier hora en que
+    falte, se usa HARMONIE-AROME de DMI (2 km), con una transición gradual de unos 20 km para que no se
+    note el cambio. En las estaciones de MeteoGalicia, con HARMONIE en lugar de AROME el modelo acierta
+    83,3&nbsp;% de las horas frente a 83,9&nbsp;% con AROME y 80,9&nbsp;% sin modelo regional.</p>
   <p>El modelo es una red recurrente (GRU) entrenada con 103 estaciones con sensor de humedad foliar de Galicia
     y Francia; se muestra la media de tres entrenamientos (semillas). Una hora cuenta como mojada si la
     probabilidad llega al 50&nbsp;%. La capa de incertidumbre da la diferencia, en horas mojadas del día,
@@ -80,7 +84,7 @@
   <p>Se actualiza cada 3 horas. Los días se agrupan en hora peninsular española. La última hora mostrada
     procede de la última pasada disponible de los modelos meteorológicos.</p>
   <p><strong>Prototipo de investigación.</strong> No es un servicio operativo ni una recomendación de tratamiento.</p>
-  <p class="fuentes">Datos meteorológicos: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), ECMWF, Météo-France.
+  <p class="fuentes">Datos meteorológicos: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), ECMWF, Météo-France, DMI.
     Terreno: Copernicus GLO-90, ESA WorldCover. Mapas: © colaboradores de OpenStreetMap, PNOA cedido por © IGN.
     Código: <a href="https://github.com/pedrocelard/leaf-wetness-nwp">leaf-wetness-nwp</a>.</p>
   <p id="generado" class="fuentes"></p>

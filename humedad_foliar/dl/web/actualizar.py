@@ -6,14 +6,21 @@ Por píxel, lo mismo que mapa.py predecir: IFS y AROME de la Historical Forecast
 terreno; la probabilidad es la media de las semillas. Se descargan 14 días y se publican los 7
 últimos: la primera semana sirve de calentamiento de la red.
 
+Donde AROME France HD no tiene dato (fuera de su dominio, en la Costa da Morte, o en un corte) se usa
+HARMONIE-AROME de DMI, que cubre toda Galicia, sin radiación ni nubosidad total (AROME no las da y
+la red no las vio). En los puntos de la rejilla vecinos a los que faltan, una mezcla progresiva de
+los dos evita el salto (harmonie.py: sin reentrenar, en 2025 la GRU con HARMONIE acierta 83,3 % de
+las horas frente a 83,9 % con AROME y 80,9 % solo con IFS).
+
     python humedad_foliar/dl/web/actualizar.py salida/             # salida/datos/*.gz y meta.json
     python humedad_foliar/dl/web/actualizar.py salida/ --cache ifs.npz arome.npz   # sin descargar
 
 Ficheros (uint8, [hora][píxel], píxeles en el orden de la rejilla, gzip):
   p.bin.gz   probabilidad de mojado en % (255: sin dato)
   s.bin.gz   bit k = 1 si la semilla k da probabilidad >= 0,5
-  hr.bin.gz  humedad relativa de AROME en el píxel (%), 255 sin dato
-  t.bin.gz   temperatura de AROME en el píxel, (T + 30) x 4, 255 sin dato
+  hr.bin.gz  humedad relativa de AROME (o HARMONIE donde falta) en el píxel (%), 255 sin dato
+  t.bin.gz   temperatura de AROME (o HARMONIE donde falta) en el píxel, (T + 30) x 4, 255 sin dato
+  relleno.bin.gz  peso de HARMONIE en cada píxel x 100 (0: solo AROME), en la última hora
   mascara.bin.gz  1 en las celdas de la rejilla dentro de Galicia (filas desde el sur)
 """
 from __future__ import annotations
@@ -33,7 +40,9 @@ MODELO = Path(__file__).resolve().parent / "modelo" / "modelo.npz"
 URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 VARS = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation",
         "shortwave_radiation", "wind_speed_10m", "cloud_cover", "cloud_cover_low"]
-FUENTES = {"ifs": "ecmwf_ifs", "arome": "meteofrance_arome_france_hd"}
+FUENTES = {"ifs": "ecmwf_ifs", "arome": "meteofrance_arome_france_hd", "harmonie": "dmi_harmonie_arome_europe"}
+SIN_AROME = [4, 6]  # radiación y nubosidad total: vacías en AROME France HD
+TRANSICION = 2  # puntos de 0,1° de mezcla alrededor de los que no tienen AROME
 PASO, PASO_NWP = 0.01, 0.1
 LOTE_NWP = 100  # pocas conexiones: desde GitHub, algunas se quedan colgadas al abrirse
 DIAS, HORAS = 14, 168  # descargados, publicados
@@ -69,21 +78,64 @@ def descargar(fuente: str, pts: np.ndarray, ini: str, fin: str) -> dict:
     return {"X": np.stack(X), "elev": np.array(elev, np.float32), "ij": pts, "hora": hora}
 
 
+def rellenar(Ga: dict) -> dict:
+    """AROME con HARMONIE donde falta: peso 1 en el punto y hora sin AROME, y en los TRANSICION
+    puntos de alrededor (distancia de Chebyshev en la rejilla de 0,1°) un peso que baja hasta 0.
+    Solo se descarga HARMONIE donde hace falta, para no pasar del límite diario de Open-Meteo."""
+    falta = np.isnan(Ga["X"][..., 0])  # (puntos, horas)
+    hay = falta.any(1)
+    if not hay.any():
+        Ga["relleno"] = np.zeros(len(Ga["ij"]), np.float32)
+        return Ga
+    ij = Ga["ij"]
+    d = np.abs(ij[:, None, :] - ij[None, hay, :]).max(-1).min(1)  # distancia al punto más cercano sin AROME
+    cerca = d <= TRANSICION
+    dias = Ga["hora"].astype("datetime64[h]").astype("datetime64[D]")
+    Gh = descargar("harmonie", ij[cerca], str(dias[0]), str(dias[-1]))
+    h = np.searchsorted(Gh["hora"], Ga["hora"])
+    Xh = Gh["X"][:, np.clip(h, 0, len(Gh["hora"]) - 1)]
+    Xh[:, Gh["hora"][np.clip(h, 0, len(Gh["hora"]) - 1)] != Ga["hora"]] = np.nan
+    Xh[..., SIN_AROME] = np.nan
+    X = Ga["X"].copy()
+    w = np.zeros(falta.shape, np.float32)
+    w[cerca] = (1 - d[cerca] / (TRANSICION + 1))[:, None]
+    w[falta] = 1.0
+    Xa, Xc, wc = X[cerca], Xh, w[cerca]
+    ok = np.isfinite(Xc)
+    mezcla = np.where(ok, wc[..., None] * Xc + (1 - wc[..., None]) * np.nan_to_num(Xa), Xa)
+    mezcla = np.where(np.isnan(Xa) & ok, Xc, mezcla)  # sin AROME: solo HARMONIE
+    for k in SIN_AROME:
+        mezcla[..., k] = Xa[..., k]
+    X[cerca] = mezcla
+    Ga["X"], Ga["relleno"] = X, w[:, -1]
+    print(f"HARMONIE: {hay.sum()} puntos sin AROME, {cerca.sum()} con mezcla", flush=True)
+    return Ga
+
+
 # ---------------------------------------------------------------- entradas (como secuencia.py y mapa.py)
 
 def _es(t):
     return 0.6108 * np.exp(17.27 * t / (t + 237.3))
 
 
-def en_pixeles(G: dict, M: dict, sel: np.ndarray) -> np.ndarray:
-    """(píxeles, horas, variables) interpolado y corregido a la altitud del píxel (mapa._en_pixeles)."""
-    pos = {tuple(p): k for k, p in enumerate(G["ij"])}
+def _esquinas(ij: np.ndarray, M: dict, sel: np.ndarray):
+    """Para cada píxel, los índices de las 4 esquinas de su celda de 0,1° y sus pesos bilineales."""
+    pos = {tuple(p): k for k, p in enumerate(ij)}
     fi, fj = M["lat"][sel] / PASO_NWP, M["lon"][sel] / PASO_NWP
     i0, j0 = np.floor(fi + 1e-6).astype(int), np.floor(fj + 1e-6).astype(int)
     a, b = fi - i0, fj - j0
-    X, zc = 0.0, 0.0
     for di, dj, w in ((0, 0, (1 - a) * (1 - b)), (1, 0, a * (1 - b)), (0, 1, (1 - a) * b), (1, 1, a * b)):
-        k = np.array([pos[(x + di, y + dj)] for x, y in zip(i0, j0)])
+        yield np.array([pos[(x + di, y + dj)] for x, y in zip(i0, j0)]), w
+
+
+def bilineal(v: np.ndarray, ij: np.ndarray, M: dict) -> np.ndarray:
+    return sum(w * v[k] for k, w in _esquinas(ij, M, np.arange(len(M["lat"]))))
+
+
+def en_pixeles(G: dict, M: dict, sel: np.ndarray) -> np.ndarray:
+    """(píxeles, horas, variables) interpolado y corregido a la altitud del píxel (mapa._en_pixeles)."""
+    X, zc = 0.0, 0.0
+    for k, w in _esquinas(G["ij"], M, sel):
         X = X + w[:, None, None] * G["X"][k]
         zc = zc + w * G["elev"][k]
     X = X.astype(np.float32)
@@ -176,7 +228,7 @@ def _u8(x: np.ndarray, esc: float, des: float = 0.0) -> np.ndarray:
     return np.where(np.isfinite(x), y, 255).astype(np.uint8)
 
 
-def publicar(dest: Path, M: dict, hora: np.ndarray, P, HR, T) -> None:
+def publicar(dest: Path, M: dict, hora: np.ndarray, P, HR, T, Ga: dict) -> None:
     d = dest / "datos"
     d.mkdir(parents=True, exist_ok=True)
     # última hora en la que AROME llega a casi tantos píxeles como en su mejor hora (algunos píxeles
@@ -191,6 +243,8 @@ def publicar(dest: Path, M: dict, hora: np.ndarray, P, HR, T) -> None:
     capas = {"p": _u8(p.mean(0), 100), "s": bits, "hr": _u8(HR[:, ini:fin], 1), "t": _u8(T[:, ini:fin], 4, 30)}
     for nom, v in capas.items():
         (d / f"{nom}.bin.gz").write_bytes(gzip.compress(np.ascontiguousarray(v.T).tobytes(), 9))
+    rel = bilineal(Ga["relleno"], Ga["ij"], M)
+    (d / "relleno.bin.gz").write_bytes(gzip.compress(_u8(rel, 100).tobytes(), 9))
     forma = tuple(int(x) for x in M["forma"])
     masc = np.zeros(forma, np.uint8)
     masc[M["i"], M["j"]] = 1
@@ -220,8 +274,9 @@ def main(args: list) -> None:
     for G in (Gi, Ga):  # solo hasta la hora actual: lo posterior es predicción a futuro
         sel = G["hora"] <= ahora
         G["X"], G["hora"] = G["X"][:, sel], G["hora"][sel]
+    Ga = rellenar(Ga)
     P, HR, T = probabilidades(M, Gi, Ga)
-    publicar(dest, M, Gi["hora"], P, HR, T)
+    publicar(dest, M, Gi["hora"], P, HR, T, Ga)
 
 
 if __name__ == "__main__":

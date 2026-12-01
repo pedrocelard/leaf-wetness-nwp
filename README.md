@@ -151,7 +151,9 @@ operational service.
   patches nor a GPU.
 - `actualizar.py` (run by the workflow, CPU only, about 5 minutes) downloads 14 days of IFS and
   AROME from the Open-Meteo Historical Forecast API, runs the network on every pixel and writes the
-  last 168 hours as compressed byte arrays in `datos/`. Each deployment replaces the previous one,
+  last 168 hours as compressed byte arrays in `datos/`. Where AROME France HD has no data (its domain ends
+  over the Costa da Morte, or a run is missing), DMI HARMONIE-AROME is used, blended over two
+  0.1° grid steps so that no seam appears. Each deployment replaces the previous one,
   so no older data are kept.
 - `sitio/` is the static page (Leaflet): layers of hourly probability, wet hours per day,
   disagreement between seeds, and AROME relative humidity and temperature; a time slider; and the

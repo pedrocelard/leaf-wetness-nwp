@@ -13,8 +13,8 @@ const CAPAS = {
   p: { rampa: "ylgnbu", min: 0, max: 100, ud: "%", titulo: "Probabilidad de hoja mojada (%)", marcas: [0, 25, 50, 75, 100] },
   lwd: { rampa: "ylgnbu", min: 0, max: 24, ud: "h", titulo: "Horas mojadas del día", marcas: [0, 6, 12, 18, 24], diaria: true },
   dis: { rampa: "purples", min: 0, max: 8, ud: "h", titulo: "Diferencia entre entrenamientos (h del día)", marcas: [0, 2, 4, 6, "8+"], diaria: true },
-  hr: { rampa: "blues", min: 40, max: 100, ud: "%", titulo: "Humedad relativa (%)", marcas: [40, 55, 70, 85, 100] },
-  t: { rampa: "ylorrd", min: -5, max: 30, ud: "°C", titulo: "Temperatura (°C)", marcas: [-5, 5, 15, 25, 30] },
+  hr: { rampa: "blues", min: 40, max: 100, ud: "%", titulo: "Humedad relativa (%), AROME o HARMONIE", marcas: [40, 55, 70, 85, 100] },
+  t: { rampa: "ylorrd", min: -5, max: 30, ud: "°C", titulo: "Temperatura (°C), AROME o HARMONIE", marcas: [-5, 5, 15, 25, 30] },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -101,7 +101,7 @@ const FONDOS = {
     maxZoom: 19, attribution: 'PNOA cedido por © <a href="https://www.ign.es">IGN</a>' }),
 };
 let fondo = FONDOS.osm.addTo(mapa);
-mapa.attributionControl.addAttribution('Datos: <a href="https://open-meteo.com/">Open-Meteo</a> (ECMWF, Météo-France)');
+mapa.attributionControl.addAttribution('Datos: <a href="https://open-meteo.com/">Open-Meteo</a> (ECMWF, Météo-France, DMI)');
 
 let capaImg = null, marcador = null;
 const lienzo = document.createElement("canvas");

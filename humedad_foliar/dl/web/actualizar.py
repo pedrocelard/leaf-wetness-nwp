@@ -35,7 +35,7 @@ VARS = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation
         "shortwave_radiation", "wind_speed_10m", "cloud_cover", "cloud_cover_low"]
 FUENTES = {"ifs": "ecmwf_ifs", "arome": "meteofrance_arome_france_hd"}
 PASO, PASO_NWP = 0.01, 0.1
-LOTE_NWP = 25
+LOTE_NWP = 100  # pocas conexiones: desde GitHub, algunas se quedan colgadas al abrirse
 DIAS, HORAS = 14, 168  # descargados, publicados
 
 
@@ -48,15 +48,15 @@ def descargar(fuente: str, pts: np.ndarray, ini: str, fin: str) -> dict:
         url = (f"{URL}?latitude={','.join(f'{a * PASO_NWP:.1f}' for a, _ in lote)}"
                f"&longitude={','.join(f'{b * PASO_NWP:.1f}' for _, b in lote)}&hourly={','.join(VARS)}"
                f"&models={FUENTES[fuente]}&start_date={ini}&end_date={fin}&timezone=GMT&wind_speed_unit=ms")
-        for intento in range(6):
+        for intento in range(8):
             try:
-                with urllib.request.urlopen(url, timeout=300) as r:
+                with urllib.request.urlopen(url, timeout=60) as r:
                     j = json.loads(r.read())
                 assert isinstance(j, list) and len(j) == len(lote) and "hourly" in j[0]
                 break
             except Exception as ex:  # 429: límite por minuto; lo demás, fallos pasajeros
                 print(f"{fuente} lote {k}: {ex}; reintento", flush=True)
-                time.sleep(60 * (intento + 1))
+                time.sleep(60 if "429" in str(ex) else 10)
         else:
             raise RuntimeError(f"{fuente}: no se pudo descargar el lote {k}")
         for o in j:
@@ -64,7 +64,7 @@ def descargar(fuente: str, pts: np.ndarray, ini: str, fin: str) -> dict:
             X.append(np.array([[np.nan if z is None else z for z in d[v]] for v in VARS], np.float32).T)
             elev.append(o["elevation"])
             hora = np.array(d["time"], dtype="datetime64[h]").astype(np.int64)
-        time.sleep(2)  # muy por debajo del límite por minuto de Open-Meteo
+        time.sleep(15)  # cada punto cuenta como una petición: así quedan unas 400 por minuto (límite, 600)
     print(f"{fuente}: {len(X)} puntos x {len(hora)} horas", flush=True)
     return {"X": np.stack(X), "elev": np.array(elev, np.float32), "ij": pts, "hora": hora}
 

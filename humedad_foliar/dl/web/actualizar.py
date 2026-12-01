@@ -1,0 +1,228 @@
+"""Mapa web de humedad foliar de Galicia: última semana, hora a hora. Lo ejecuta GitHub Actions cada
+3 h, en CPU y sin más datos que modelo/modelo.npz (preparar.py) y lo que descarga de Open-Meteo.
+
+Por píxel, lo mismo que mapa.py predecir: IFS y AROME de la Historical Forecast API en la rejilla de
+0,1°, interpolados y corregidos a la altitud del píxel; la GRU de cada semilla con su vector de
+terreno; la probabilidad es la media de las semillas. Se descargan 14 días y se publican los 7
+últimos: la primera semana sirve de calentamiento de la red.
+
+    python humedad_foliar/dl/web/actualizar.py salida/             # salida/datos/*.gz y meta.json
+    python humedad_foliar/dl/web/actualizar.py salida/ --cache ifs.npz arome.npz   # sin descargar
+
+Ficheros (uint8, [hora][píxel], píxeles en el orden de la rejilla, gzip):
+  p.bin.gz   probabilidad de mojado en % (255: sin dato)
+  s.bin.gz   bit k = 1 si la semilla k da probabilidad >= 0,5
+  hr.bin.gz  humedad relativa de AROME en el píxel (%), 255 sin dato
+  t.bin.gz   temperatura de AROME en el píxel, (T + 30) x 4, 255 sin dato
+  mascara.bin.gz  1 en las celdas de la rejilla dentro de Galicia (filas desde el sur)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import gzip
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+MODELO = Path(__file__).resolve().parent / "modelo" / "modelo.npz"
+URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+VARS = ["temperature_2m", "dew_point_2m", "relative_humidity_2m", "precipitation",
+        "shortwave_radiation", "wind_speed_10m", "cloud_cover", "cloud_cover_low"]
+FUENTES = {"ifs": "ecmwf_ifs", "arome": "meteofrance_arome_france_hd"}
+PASO, PASO_NWP = 0.01, 0.1
+LOTE_NWP = 25
+DIAS, HORAS = 14, 168  # descargados, publicados
+
+
+# ---------------------------------------------------------------- descarga
+
+def descargar(fuente: str, pts: np.ndarray, ini: str, fin: str) -> dict:
+    X, elev, hora = [], [], None
+    for k in range(0, len(pts), LOTE_NWP):
+        lote = pts[k:k + LOTE_NWP]
+        url = (f"{URL}?latitude={','.join(f'{a * PASO_NWP:.1f}' for a, _ in lote)}"
+               f"&longitude={','.join(f'{b * PASO_NWP:.1f}' for _, b in lote)}&hourly={','.join(VARS)}"
+               f"&models={FUENTES[fuente]}&start_date={ini}&end_date={fin}&timezone=GMT&wind_speed_unit=ms")
+        for intento in range(6):
+            try:
+                with urllib.request.urlopen(url, timeout=300) as r:
+                    j = json.loads(r.read())
+                assert isinstance(j, list) and len(j) == len(lote) and "hourly" in j[0]
+                break
+            except Exception as ex:  # 429: límite por minuto; lo demás, fallos pasajeros
+                print(f"{fuente} lote {k}: {ex}; reintento", flush=True)
+                time.sleep(60 * (intento + 1))
+        else:
+            raise RuntimeError(f"{fuente}: no se pudo descargar el lote {k}")
+        for o in j:
+            d = o["hourly"]
+            X.append(np.array([[np.nan if z is None else z for z in d[v]] for v in VARS], np.float32).T)
+            elev.append(o["elevation"])
+            hora = np.array(d["time"], dtype="datetime64[h]").astype(np.int64)
+        time.sleep(2)  # muy por debajo del límite por minuto de Open-Meteo
+    print(f"{fuente}: {len(X)} puntos x {len(hora)} horas", flush=True)
+    return {"X": np.stack(X), "elev": np.array(elev, np.float32), "ij": pts, "hora": hora}
+
+
+# ---------------------------------------------------------------- entradas (como secuencia.py y mapa.py)
+
+def _es(t):
+    return 0.6108 * np.exp(17.27 * t / (t + 237.3))
+
+
+def en_pixeles(G: dict, M: dict, sel: np.ndarray) -> np.ndarray:
+    """(píxeles, horas, variables) interpolado y corregido a la altitud del píxel (mapa._en_pixeles)."""
+    pos = {tuple(p): k for k, p in enumerate(G["ij"])}
+    fi, fj = M["lat"][sel] / PASO_NWP, M["lon"][sel] / PASO_NWP
+    i0, j0 = np.floor(fi + 1e-6).astype(int), np.floor(fj + 1e-6).astype(int)
+    a, b = fi - i0, fj - j0
+    X, zc = 0.0, 0.0
+    for di, dj, w in ((0, 0, (1 - a) * (1 - b)), (1, 0, a * (1 - b)), (0, 1, (1 - a) * b), (1, 1, a * b)):
+        k = np.array([pos[(x + di, y + dj)] for x, y in zip(i0, j0)])
+        X = X + w[:, None, None] * G["X"][k]
+        zc = zc + w * G["elev"][k]
+    X = X.astype(np.float32)
+    dz = (M["z"][sel] - zc)[:, None]
+    t = X[..., 0] - 0.0065 * dz
+    td = np.minimum(X[..., 1] - 0.002 * dz, t)
+    X[..., 0], X[..., 1] = t, td
+    X[..., 2] = np.clip(100 * _es(td) / _es(t), 0, 100)
+    return X
+
+
+def met_nwp(X0: np.ndarray) -> list:
+    """secuencia._met_nwp: t, hr, lluvia, td, t-td, déficit, viento, radiación, nubosidad total y baja."""
+    t, td, hr = (X0[:, k].astype(float) for k in (0, 1, 2))
+    return [t, hr, np.log1p(np.clip(X0[:, 3], 0, None)), td, t - td, _es(t) * (1 - np.clip(hr, 0, 100) / 100),
+            X0[:, 5], np.log1p(np.clip(X0[:, 4], 0, None)), X0[:, 6], X0[:, 7]]
+
+
+def elevacion_solar(hora: np.ndarray, lat: float, lon: float) -> np.ndarray:
+    """comun_dl.elevacion_solar: seno de la elevación solar a mitad de la hora (UTC)."""
+    dias = (hora // 24).astype(float)
+    doy = (dias - np.floor((dias + 0.5) / 365.2425) * 365.2425)
+    decl = np.radians(23.45) * np.sin(2 * np.pi * (284 + doy) / 365)
+    ang = np.radians(15.0 * ((hora % 24) + 0.5 + lon / 15.0 - 12.0))
+    la = np.radians(lat)
+    return np.sin(la) * np.sin(decl) + np.cos(la) * np.cos(decl) * np.cos(ang)
+
+
+def entradas(Gi: dict, Ga: dict, M: dict, sel: np.ndarray, hora: np.ndarray):
+    n, n_h = len(sel), len(hora)
+    Xi, Xa = en_pixeles(Gi, M, sel), en_pixeles(Ga, M, sel)
+    mi = [v.reshape(n, n_h) for v in met_nwp(Xi.reshape(-1, Xi.shape[-1]))]
+    ma = [v.reshape(n, n_h) for v in met_nwp(Xa.reshape(-1, Xa.shape[-1]))]
+    sol = np.stack([elevacion_solar(hora, la, lo) for la, lo in zip(M["lat"][sel], M["lon"][sel])])
+    doy = 2 * np.pi * ((hora // 24) % 365.2425) / 365.2425
+    rep = lambda v: np.broadcast_to(np.asarray(v, float)[:, None], (n, n_h))  # noqa: E731
+    cero = rep(np.zeros(n))
+    cols = [*mi[:6], sol, cero + np.sin(doy), cero + np.cos(doy), *mi[6:], rep(M["lat"][sel]), rep(M["lon"][sel]),
+            rep(M["z"][sel]), *ma]
+    return np.stack(cols, -1).astype(np.float32), Xa
+
+
+# ---------------------------------------------------------------- red
+
+def redes(M: dict):
+    import torch
+    import torch.nn as nn
+    out = []
+    for s in range(int(M["n_semillas"])):
+        w = {k[len(f"s{s}_"):]: torch.from_numpy(v) for k, v in M.items() if k.startswith(f"s{s}_r") or
+             k.startswith(f"s{s}_sal")}
+        rnn = nn.GRU(w["rnn.weight_ih_l0"].shape[1], w["rnn.weight_hh_l0"].shape[1], 2, batch_first=True)
+        sal = nn.Linear(w["sal.weight"].shape[1], 1)
+        rnn.load_state_dict({k[4:]: v for k, v in w.items() if k.startswith("rnn.")})
+        sal.load_state_dict({k[4:]: v for k, v in w.items() if k.startswith("sal.")})
+        out.append((rnn.eval(), sal.eval(), M[f"s{s}_media"], M[f"s{s}_desv"], M[f"s{s}_terreno"].astype(np.float32)))
+    return out
+
+
+def probabilidades(M: dict, Gi: dict, Ga: dict, lote: int = 2048):
+    """(semillas, píxeles, horas) de probabilidad, y HR y temperatura de AROME en cada píxel."""
+    import torch
+    torch.set_num_threads(max(1, torch.get_num_threads()))
+    hora = Gi["hora"]
+    assert np.array_equal(hora, Ga["hora"])
+    nets = redes(M)
+    n_px, n_h = len(M["lat"]), len(hora)
+    P = np.zeros((len(nets), n_px, n_h), np.float32)
+    HR = np.zeros((n_px, n_h), np.float32)
+    T = np.zeros((n_px, n_h), np.float32)
+    t0 = time.time()
+    for s in range(0, n_px, lote):
+        sel = np.arange(s, min(n_px, s + lote))
+        X, Xa = entradas(Gi, Ga, M, sel, hora)
+        HR[sel], T[sel] = Xa[..., 2], Xa[..., 0]
+        hueco = np.isnan(X)
+        for k, (rnn, sal, media, desv, ter) in enumerate(nets):
+            Z = np.concatenate([np.nan_to_num((X - media) / desv, nan=0.0), hueco,
+                                np.broadcast_to(ter[sel][:, None, :], (len(sel), n_h, ter.shape[1]))], -1)
+            with torch.no_grad():
+                P[k, sel] = torch.sigmoid(sal(rnn(torch.from_numpy(Z.astype(np.float32)))[0]).squeeze(-1)).numpy()
+        print(f"  {sel[-1] + 1}/{n_px} píxeles ({time.time() - t0:.0f} s)", flush=True)
+    return P, HR, T
+
+
+# ---------------------------------------------------------------- publicación
+
+def _u8(x: np.ndarray, esc: float, des: float = 0.0) -> np.ndarray:
+    y = np.clip(np.round((x + des) * esc), 0, 254)
+    return np.where(np.isfinite(x), y, 255).astype(np.uint8)
+
+
+def publicar(dest: Path, M: dict, hora: np.ndarray, P, HR, T) -> None:
+    d = dest / "datos"
+    d.mkdir(parents=True, exist_ok=True)
+    # última hora en la que AROME llega a casi tantos píxeles como en su mejor hora (algunos píxeles
+    # de costa no tienen nunca dato); de ella hacia atrás, HORAS horas
+    f = np.isfinite(T).mean(0)
+    ok = f >= f.max() - 0.01
+    fin = int(np.nonzero(ok)[0][-1]) + 1
+    ini = fin - HORAS
+    assert ini >= 48, "faltan horas de calentamiento"
+    p = P[:, :, ini:fin]
+    bits = sum(((p[k] >= 0.5).astype(np.uint8) << k) for k in range(len(p)))
+    capas = {"p": _u8(p.mean(0), 100), "s": bits, "hr": _u8(HR[:, ini:fin], 1), "t": _u8(T[:, ini:fin], 4, 30)}
+    for nom, v in capas.items():
+        (d / f"{nom}.bin.gz").write_bytes(gzip.compress(np.ascontiguousarray(v.T).tobytes(), 9))
+    forma = tuple(int(x) for x in M["forma"])
+    masc = np.zeros(forma, np.uint8)
+    masc[M["i"], M["j"]] = 1
+    (d / "mascara.bin.gz").write_bytes(gzip.compress(masc.tobytes(), 9))
+    h0 = np.datetime64(int(hora[ini]), "h")
+    meta = {"hora0": str(h0) + ":00Z", "horas": HORAS, "pixeles": len(M["lat"]), "filas": forma[0],
+            "columnas": forma[1], "la0": float(M["la0"]), "lo0": float(M["lo0"]), "paso": PASO,
+            "semillas": int(M["n_semillas"]), "generado": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")}
+    (d / "meta.json").write_text(json.dumps(meta, indent=1))
+    print(f"publicado: {meta['hora0']} + {HORAS} h en {d}", flush=True)
+
+
+def main(args: list) -> None:
+    dest = Path(args[0])
+    M = dict(np.load(MODELO))
+    if "--cache" in args:  # comprobación con descargas ya hechas (mapa.py nwp)
+        k = args.index("--cache")
+        Gi, Ga = (dict(np.load(f)) for f in args[k + 1:k + 3])
+    else:
+        hoy = dt.datetime.now(dt.timezone.utc).date()
+        ini, fin = str(hoy - dt.timedelta(days=DIAS)), str(hoy)
+        pts = M["gruesa"]
+        Gi, Ga = (descargar(f, pts, ini, fin) for f in ("ifs", "arome"))
+        if "--guardar" in args:
+            np.savez(dest / "ifs.npz", **Gi), np.savez(dest / "arome.npz", **Ga)
+    ahora = np.datetime64(dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), "h").astype(np.int64)
+    for G in (Gi, Ga):  # solo hasta la hora actual: lo posterior es predicción a futuro
+        sel = G["hora"] <= ahora
+        G["X"], G["hora"] = G["X"][:, sel], G["hora"][sel]
+    P, HR, T = probabilidades(M, Gi, Ga)
+    publicar(dest, M, Gi["hora"], P, HR, T)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

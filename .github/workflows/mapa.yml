@@ -1,0 +1,43 @@
+name: Leaf wetness map
+
+on:
+  schedule:
+    - cron: "25 */3 * * *"   # every 3 hours (UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: humedad_foliar/dl/web/requirements.txt
+      - name: Install
+        run: pip install -r humedad_foliar/dl/web/requirements.txt
+      - name: Download forecasts and run the model
+        run: |
+          mkdir -p _site
+          cp humedad_foliar/dl/web/sitio/* _site/
+          python humedad_foliar/dl/web/actualizar.py _site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+          retention-days: 1
+      - id: deployment
+        uses: actions/deploy-pages@v5

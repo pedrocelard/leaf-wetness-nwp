@@ -22,3 +22,11 @@ humedad_foliar/dl/sin_estacion.py
 humedad_foliar/dl/mapa.py
 humedad_foliar/dl/incertidumbre.py
 humedad_foliar/dl/figuras_ems.py
+# Web map (GitHub Actions + Pages)
+humedad_foliar/dl/web/preparar.py
+humedad_foliar/dl/web/actualizar.py
+humedad_foliar/dl/web/requirements.txt
+humedad_foliar/dl/web/modelo/modelo.npz
+humedad_foliar/dl/web/sitio/index.html
+humedad_foliar/dl/web/sitio/estilo.css
+humedad_foliar/dl/web/sitio/app.js

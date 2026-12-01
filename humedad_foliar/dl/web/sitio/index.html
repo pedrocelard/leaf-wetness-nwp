@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Humedad foliar Galicia</title>
+<meta name="description" content="Estimación horaria de la humedad foliar en Galicia durante la última semana, a partir de predicciones meteorológicas y del terreno.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<div id="mapa" aria-label="Mapa de Galicia"></div>
+
+<aside id="panel">
+  <header>
+    <h1>Humedad foliar en Galicia</h1>
+    <button id="plegar" class="icono" aria-expanded="true" aria-controls="cuerpo" title="Plegar el panel">–</button>
+  </header>
+  <div id="cuerpo">
+    <p class="sub">Última semana, hora a hora, sin sensores: predicciones meteorológicas y terreno.</p>
+    <form id="buscar" role="search">
+      <input id="lugar" type="search" placeholder="Buscar un lugar…" aria-label="Buscar un lugar">
+    </form>
+    <fieldset>
+      <legend>Capa</legend>
+      <label><input type="radio" name="capa" value="p" checked> Probabilidad de hoja mojada</label>
+      <label><input type="radio" name="capa" value="lwd"> Horas mojadas del día</label>
+      <label><input type="radio" name="capa" value="dis"> Incertidumbre (horas del día)</label>
+      <label><input type="radio" name="capa" value="hr"> Humedad relativa (AROME)</label>
+      <label><input type="radio" name="capa" value="t"> Temperatura (AROME)</label>
+    </fieldset>
+    <div id="leyenda"></div>
+    <fieldset>
+      <legend>Mapa de fondo</legend>
+      <label><input type="radio" name="fondo" value="osm" checked> Callejero</label>
+      <label><input type="radio" name="fondo" value="pnoa"> Ortofoto (PNOA)</label>
+    </fieldset>
+    <label class="fila">Opacidad <input id="opacidad" type="range" min="0.2" max="1" step="0.05" value="0.75"></label>
+    <label class="fila"><input id="suave" type="checkbox"> Suavizar píxeles</label>
+    <p class="aviso">Prototipo de investigación. No sustituye a la observación en campo ni a los avisos oficiales.
+      <button id="abrir-acerca" class="enlace">Más información</button></p>
+  </div>
+</aside>
+
+<section id="punto" hidden aria-live="polite">
+  <header>
+    <h2 id="punto-titulo">Punto</h2>
+    <button id="cerrar-punto" class="icono" title="Cerrar">×</button>
+  </header>
+  <div id="punto-grafica"><canvas id="grafica"></canvas><div id="tip" hidden></div></div>
+  <div id="punto-dias"></div>
+</section>
+
+<footer id="tiempo">
+  <button id="play" class="icono" title="Reproducir (espacio)" aria-label="Reproducir">▶</button>
+  <div id="linea">
+    <canvas id="tira" aria-hidden="true"></canvas>
+    <input id="hora" type="range" min="0" max="167" value="167" aria-label="Hora">
+    <div id="dias"></div>
+  </div>
+  <div id="fecha" aria-live="polite"></div>
+</footer>
+
+<div id="estado">Cargando datos…</div>
+
+<dialog id="acerca">
+  <h2>Sobre este mapa</h2>
+  <p>Cada píxel de unos 1 km muestra la probabilidad de que la hoja esté mojada en cada hora de los últimos
+    7 días. No usa sensores: la estimación sale de las predicciones horarias de ECMWF IFS (9 km) y Météo-France
+    AROME (1,5 km), corregidas a la altitud del píxel, y de una descripción del terreno de su entorno
+    (Copernicus GLO-90 y ESA WorldCover).</p>
+  <p>El modelo es una red recurrente (GRU) entrenada con 103 estaciones con sensor de humedad foliar de Galicia
+    y Francia; se muestra la media de tres entrenamientos (semillas). Una hora cuenta como mojada si la
+    probabilidad llega al 50&nbsp;%. La capa de incertidumbre da la diferencia, en horas mojadas del día,
+    entre el entrenamiento que más y el que menos estima.</p>
+  <p>En 51 estaciones de MeteoGalicia que el modelo no vio al entrenar, acierta si la hoja está mojada o seca
+    en torno al 83&nbsp;% de las horas, y el total diario de horas mojadas se desvía unas 3&nbsp;h de media
+    (con el umbral de humedad relativa más usado, 77&nbsp;% y 4,3&nbsp;h). Cada píxel representa 1 km: no distingue lo que pasa
+    dentro de una parcela, en un fondo de valle estrecho o bajo riego.</p>
+  <p>Se actualiza cada 3 horas. Los días se agrupan en hora peninsular española. La última hora mostrada
+    procede de la última pasada disponible de los modelos meteorológicos.</p>
+  <p><strong>Prototipo de investigación.</strong> No es un servicio operativo ni una recomendación de tratamiento.</p>
+  <p class="fuentes">Datos meteorológicos: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), ECMWF, Météo-France.
+    Terreno: Copernicus GLO-90, ESA WorldCover. Mapas: © colaboradores de OpenStreetMap, PNOA cedido por © IGN.
+    Código: <a href="https://github.com/pedrocelard/leaf-wetness-nwp">leaf-wetness-nwp</a>.</p>
+  <p id="generado" class="fuentes"></p>
+  <form method="dialog"><button class="boton">Cerrar</button></form>
+</dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

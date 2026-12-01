@@ -137,6 +137,31 @@ results to `humedad_foliar/resultados/dl/` and the article figures to `paper/fig
 .venv/bin/python humedad_foliar/dl/figuras_ems.py tablas
    ```
 
+## Web map of the last week
+
+`humedad_foliar/dl/web/` publishes an interactive map of Galicia with the hourly leaf wetness
+probability of the last 7 days, updated every 3 hours by GitHub Actions
+(`.github/workflows/mapa.yml`) and served with GitHub Pages. It is a research prototype, not an
+operational service.
+
+- `preparar.py` (run once, on the machine with the trained models and the terrain patches) writes
+  `modelo/modelo.npz`: the 1 km grid, the 0.1° forecast points and, for each of the three seeds of
+  the network trained on all stations, its normalisation, the weights of the recurrent part and the
+  terrain vector that its encoder gives at every pixel. The runner therefore needs neither the
+  patches nor a GPU.
+- `actualizar.py` (run by the workflow, CPU only, about 5 minutes) downloads 14 days of IFS and
+  AROME from the Open-Meteo Historical Forecast API, runs the network on every pixel and writes the
+  last 168 hours as compressed byte arrays in `datos/`. Each deployment replaces the previous one,
+  so no older data are kept.
+- `sitio/` is the static page (Leaflet): layers of hourly probability, wet hours per day,
+  disagreement between seeds, and AROME relative humidity and temperature; a time slider; and the
+  hourly series of any point clicked on the map.
+
+```
+.venv/bin/python humedad_foliar/dl/web/preparar.py
+.venv/bin/python humedad_foliar/dl/web/actualizar.py salida/     # local test; then serve salida/ with sitio/
+```
+
 ## Licence
 
 MIT, see `LICENSE`.

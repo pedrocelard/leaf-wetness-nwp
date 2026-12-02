@@ -57,15 +57,16 @@ def descargar(fuente: str, pts: np.ndarray, ini: str, fin: str) -> dict:
         url = (f"{URL}?latitude={','.join(f'{a * PASO_NWP:.1f}' for a, _ in lote)}"
                f"&longitude={','.join(f'{b * PASO_NWP:.1f}' for _, b in lote)}&hourly={','.join(VARS)}"
                f"&models={FUENTES[fuente]}&start_date={ini}&end_date={fin}&timezone=GMT&wind_speed_unit=ms")
-        for intento in range(8):
+        for intento in range(15):
             try:
                 with urllib.request.urlopen(url, timeout=60) as r:
                     j = json.loads(r.read())
                 assert isinstance(j, list) and len(j) == len(lote) and "hourly" in j[0]
                 break
             except Exception as ex:  # 429: límite por minuto; lo demás, fallos pasajeros
+                # (respuestas cortadas o 500 mientras Open-Meteo actualiza sus ficheros)
                 print(f"{fuente} lote {k}: {ex}; reintento", flush=True)
-                time.sleep(60 if "429" in str(ex) else 10)
+                time.sleep(60 if "429" in str(ex) else min(10 + 5 * intento, 60))
         else:
             raise RuntimeError(f"{fuente}: no se pudo descargar el lote {k}")
         for o in j:
